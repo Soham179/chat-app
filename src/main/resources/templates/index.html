@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <title>Spring Boot Chat App</title>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sockjs-client/1.6.1/sockjs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/stomp.js/2.3.3/stomp.min.js"></script>
+
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            background: #f0f2f5;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+        }
+
+        /* ── Login Page ── */
+        #login-page {
+            background: white;
+            padding: 40px;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+            text-align: center;
+            width: 360px;
+        }
+        #login-page h2 { margin-bottom: 20px; color: #333; font-size: 22px; }
+        #login-page input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            font-size: 15px;
+            margin-bottom: 14px;
+            outline: none;
+        }
+        #login-page input:focus { border-color: #4CAF50; }
+        #login-page button {
+            width: 100%;
+            padding: 12px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 15px;
+            cursor: pointer;
+        }
+        #login-page button:hover { background: #43A047; }
+
+        /* ── Chat Page ── */
+        #chat-page { display: none; width: 500px; }
+
+        .chat-container {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+            overflow: hidden;
+        }
+
+        /* Header: title + leave button side by side */
+        .chat-header {
+            background: #4CAF50;
+            color: white;
+            padding: 14px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .chat-header span { font-size: 18px; font-weight: 600; }
+
+        /* Leave button inside header */
+        #leaveBtn {
+            background: rgba(255,255,255,0.2);
+            color: white;
+            border: 1px solid rgba(255,255,255,0.5);
+            padding: 6px 14px;
+            border-radius: 20px;
+            font-size: 13px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        #leaveBtn:hover { background: rgba(255,255,255,0.35); }
+
+        /* Message list */
+        #messageArea {
+            height: 400px;
+            overflow-y: auto;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        /* Chat bubble */
+        .message { display: flex; flex-direction: column; max-width: 75%; }
+        .message.own   { align-self: flex-end; }
+        .message.other { align-self: flex-start; }
+
+        .message .sender { font-size: 11px; color: #888; margin-bottom: 3px; }
+        .message.own .sender { text-align: right; }
+
+        .message .bubble {
+            padding: 10px 14px;
+            border-radius: 18px;
+            font-size: 14px;
+            line-height: 1.4;
+        }
+        .message.own   .bubble { background: #4CAF50; color: white; border-bottom-right-radius: 4px; }
+        .message.other .bubble { background: #f0f2f5; color: #333;  border-bottom-left-radius: 4px; }
+
+        /* Join / Leave events */
+        .event-message {
+            text-align: center;
+            font-size: 12px;
+            color: #aaa;
+            font-style: italic;
+        }
+
+        /* Input bar */
+        .chat-footer {
+            display: flex;
+            padding: 12px;
+            border-top: 1px solid #eee;
+            gap: 8px;
+        }
+        .chat-footer input {
+            flex: 1;
+            padding: 10px 14px;
+            border: 1px solid #ddd;
+            border-radius: 20px;
+            font-size: 14px;
+            outline: none;
+        }
+        .chat-footer input:focus { border-color: #4CAF50; }
+        .chat-footer button {
+            padding: 10px 18px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 20px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .chat-footer button:hover { background: #43A047; }
+    </style>
+</head>
+<body>
+
+<!-- ═══════════════════════════
+     LOGIN PAGE
+     ═══════════════════════════ -->
+<div id="login-page">
+    <h2>💬 Join Chat Room</h2>
+    <input
+            id="nameInput"
+            type="text"
+            placeholder="Enter your name..."
+            maxlength="30"
+            onkeypress="if(event.key==='Enter') connect()"
+    />
+    <button onclick="connect()">Join Now</button>
+</div>
+
+<!-- ═══════════════════════════
+     CHAT PAGE
+     ═══════════════════════════ -->
+<div id="chat-page">
+    <div class="chat-container">
+
+        <div class="chat-header">
+            <span>🟢 Live Chat Room</span>
+            <!-- Leave button → calls leaveChat() -->
+            <button id="leaveBtn" onclick="leaveChat()">🚪 Leave</button>
+        </div>
+
+        <div id="messageArea"></div>
+
+        <div class="chat-footer">
+            <input
+                    id="messageInput"
+                    type="text"
+                    placeholder="Type a message..."
+                    onkeypress="if(event.key==='Enter') sendMessage()"
+            />
+            <button onclick="sendMessage()">Send</button>
+        </div>
+
+    </div>
+</div>
+
+
+<script>
+    let stompClient = null;
+    let username    = null;
+
+    // ── 1. Connect to WebSocket ──────────────────────────
+    function connect() {
+        username = document.getElementById('nameInput').value.trim();
+        if (!username) {
+            alert('Please enter your name!');
+            return;
+        }
+
+        const socket = new SockJS('/ws');
+        stompClient  = Stomp.over(socket);
+        stompClient.debug = null;
+
+        stompClient.connect({}, onConnected, onError);
+    }
+
+    // ── 2. On successful connection ──────────────────────
+    function onConnected() {
+        document.getElementById('login-page').style.display = 'none';
+        document.getElementById('chat-page').style.display  = 'block';
+
+        stompClient.subscribe('/topic/public', onMessageReceived);
+
+        // Send JOIN event
+        stompClient.send('/app/chat.addUser', {}, JSON.stringify({
+            sender:  username,
+            content: '',
+            type:    'JOIN'
+        }));
+    }
+
+    // ── 3. On connection error ───────────────────────────
+    function onError() {
+        alert('Could not connect. Please refresh and try again.');
+    }
+
+    // ── 4. Send a chat message ───────────────────────────
+    function sendMessage() {
+        const input   = document.getElementById('messageInput');
+        const content = input.value.trim();
+
+        if (!content || !stompClient) return;
+
+        stompClient.send('/app/chat.sendMessage', {}, JSON.stringify({
+            sender:  username,
+            content: content,
+            type:    'CHAT'
+        }));
+
+        input.value = '';
+    }
+
+    // ── 5. Leave the chat ────────────────────────────────
+    function leaveChat() {
+        if (!stompClient) return;
+
+        // Send LEAVE event so everyone sees "[name] left the chat"
+        stompClient.send('/app/chat.sendMessage', {}, JSON.stringify({
+            sender:  username,
+            content: '',
+            type:    'LEAVE'
+        }));
+
+        // Disconnect from WebSocket
+        stompClient.disconnect(function() {
+            stompClient = null;
+            username    = null;
+
+            // Clear messages and name input, go back to login
+            document.getElementById('messageArea').innerHTML = '';
+            document.getElementById('nameInput').value       = '';
+            document.getElementById('chat-page').style.display  = 'none';
+            document.getElementById('login-page').style.display = 'block';
+        });
+    }
+
+    // ── 6. Display received message ──────────────────────
+    function onMessageReceived(payload) {
+        const message     = JSON.parse(payload.body);
+        const messageArea = document.getElementById('messageArea');
+
+        if (message.type === 'JOIN') {
+            const div = document.createElement('div');
+            div.classList.add('event-message');
+            div.textContent = `${message.sender} joined the chat 👋`;
+            messageArea.appendChild(div);
+
+        } else if (message.type === 'LEAVE') {
+            const div = document.createElement('div');
+            div.classList.add('event-message');
+            div.textContent = `${message.sender} left the chat 👋`;
+            messageArea.appendChild(div);
+
+        } else {
+            const isOwn = message.sender === username;
+
+            const wrapper  = document.createElement('div');
+            wrapper.classList.add('message', isOwn ? 'own' : 'other');
+
+            const senderEl = document.createElement('div');
+            senderEl.classList.add('sender');
+            senderEl.textContent = isOwn ? 'You' : message.sender;
+
+            const bubble = document.createElement('div');
+            bubble.classList.add('bubble');
+            bubble.textContent = message.content;
+
+            wrapper.appendChild(senderEl);
+            wrapper.appendChild(bubble);
+            messageArea.appendChild(wrapper);
+        }
+
+        messageArea.scrollTop = messageArea.scrollHeight;
+    }
+</script>
+
+</body>
+</html>
